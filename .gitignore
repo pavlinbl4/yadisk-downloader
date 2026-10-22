@@ -1,0 +1,28 @@
+# Auth state (cookies Яндекс.Диска)
+/auth/yandex_state.json
+
+# Environment
+.env
+.env.local
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Runtime
+logs/
+downloads/
+
+# Tests / lint
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OS
+.DS_Store

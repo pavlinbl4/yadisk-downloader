@@ -1,0 +1,25 @@
+# Конфигурация загрузчика Яндекс.Диска
+yadisk:
+ # url: "https://disk.yandex.ru/d/d03FcyalWyj_cw"
+  url: "https://disk.yandex.ru/d/HpOwZnOe9pBbzg"
+  download_dir: "./downloads"
+  timeout: 60
+  download_timeout: 600
+
+browser:
+  type: "chromium"
+  headless: true
+  slow_mo: 100
+  auth_state_file: "./auth/yandex_state.json"
+
+logging:
+  level: "INFO"
+  log_file: "./logs/yadisk_downloader.log"
+  rotation: "10 MB"
+  retention: "7 days"
+
+# Настройки распаковки архива
+extract:
+  enabled: true              # Включить/выключить распаковку
+  extract_dir: null          # null = распаковывать в ту же папку, где архив
+  delete_archive: false      # Удалять архив после распаковки
