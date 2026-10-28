@@ -1,8 +1,15 @@
-# Яндекс.Диск Downloader
+# Cloud Downloader (Universal)
 
-Скрипт для скачивания файлов и папок по публичной (или приватной) ссылке Яндекс.Диска.
-Работает через браузер Playwright: открывает страницу, находит кнопку «Скачать всё» / «Скачать»,
-сохраняет файл и при необходимости распаковывает архив.
+Универсальный загрузчик файлов и папок с различных облачных хранилищ. 
+Поддерживает Яндекс.Диск, Google Drive, Cloud.mail.ru.
+
+Работает через браузер Playwright: открывает страницу, скачивает файлы.
+
+## Поддерживаемые сервисы
+
+- **Яндекс.Диск** (`disk.yandex.ru`, `yadi.sk`) - полная поддержка, как и раньше
+- **Google Drive** (`drive.google.com`) - поддержка публичных папок и файлов
+- **Cloud.mail.ru** (`cloud.mail.ru`) - поддержка публичных ссылок
 
 ## Требования
 
@@ -16,130 +23,73 @@
 ```bash
 # 1. Зависимости Python
 uv sync
-# без uv: python3 -m venv .venv && .venv/bin/pip install loguru playwright pyyaml
 
-# 2. Браузеры Playwright (ОБЯЗАТЕЛЬНО, без них скрипт падает)
+# 2. Браузеры Playwright (ОБЯЗАТЕЛЬНО)
 uv run playwright install chromium
-
-# 3. (Linux) системные библиотеки для браузера, если не хватает
-sudo uv run playwright install-deps chromium
-
-# 4. (опционально) утилита распаковки архивов
-sudo apt install unar        # Debian/Ubuntu
-# brew install unar          # macOS
 ```
-
-> Важно: браузеры Playwright ставятся один раз после установки/обновления пакета.
-> Если увидели ошибку `Executable doesn't exist at .../chrome-headless-shell`,
-> просто выполните `uv run playwright install chromium`.
 
 ## Запуск
 
-Все команды выполняются из папки проекта. Запускайте через `uv run`, чтобы
-использовались зависимости из `.venv`:
-
 ```bash
+# CLI-режим: ссылка и папка аргументами (автоматически определит сервис)
+uv run main.py "https://disk.yandex.ru/d/..." ./downloads
+uv run main.py "https://drive.google.com/drive/folders/..." ./downloads
+uv run main.py "https://cloud.mail.ru/public/..." ./downloads
+
 # Стандартный режим: URL и папка берутся из config.yaml
 uv run main.py
 
-# CLI-режим: ссылка и папка аргументами
-uv run main.py "https://disk.yandex.ru/i/Kh4tTDGhY6yloA" ./downloads
-
-# Интерактивная авторизация (для приватных ссылок)
+# Интерактивная авторизация (для приватных ссылок Яндекс.Диска)
 uv run main.py --login
 ```
 
-Альтернатива без `uv` — активировать окружение или звать его Python напрямую:
+## Тестовые ссылки
 
-```bash
-source .venv/bin/activate
-python main.py
-# либо
-.venv/bin/python main.py
-```
-
-> Не запускайте `python3 main.py` системным Python — зависимости стоят только в `.venv`,
-> и вы получите `ModuleNotFoundError: No module named 'loguru'`.
+Для тестирования:
+- Google Drive: https://drive.google.com/drive/folders/1ZBS8zx8jBtyFVJYSnB9cU1RxTnGi1SIn?usp=share_link
+- Cloud.mail.ru: https://cloud.mail.ru/public/3E7r/GM2RqTnkZ
 
 ## Конфигурация (`config.yaml`)
 
 ```yaml
 yadisk:
-  url: "https://disk.yandex.ru/i/..."  # ссылка на файл/папку
-  download_dir: "./downloads"          # куда сохранять
-  timeout: 60                          # таймаут загрузки страницы, сек
-  download_timeout: 600                # таймаут ожидания самого файла, сек
+  url: "https://disk.yandex.ru/..."  # ссылка на любое поддерживаемое хранилище
+  download_dir: "./downloads"        # куда сохранять
+  timeout: 60
+  download_timeout: 600
 
 browser:
-  type: "chromium"                     # chromium | firefox | webkit
-  headless: true                       # false — показать окно браузера
-  slow_mo: 100                         # замедление действий, мс
-  auth_state_file: "./auth/yandex_state.json"  # сохранённая сессия
+  type: "chromium"
+  headless: true
+  slow_mo: 100
+  auth_state_file: "./auth/yandex_state.json"
 
 logging:
-  level: "INFO"                        # DEBUG — подробный лог
-  log_file: "./logs/yadisk_downloader.log"
+  level: "INFO"
+  log_file: "./logs/downloader.log"
   rotation: "10 MB"
   retention: "7 days"
 
 extract:
-  enabled: true                        # включить распаковку архивов
-  extract_dir: null                    # null = рядом с архивом
-  delete_archive: false                # удалять архив после распаковки
+  enabled: true
+  extract_dir: null
+  delete_archive: false
 ```
-
-## Скачивание поштучно (когда нет кнопки «Скачать всё»)
-
-Иногда на странице Яндекс.Диска нет кнопки «Скачать всё»/«Скачать» (большие папки,
-фотоальбомы и т.п.). В этом случае скрипт автоматически переходит в резервный режим:
-
-1. Получает список файлов по публичной ссылке через официальный API Яндекс.Диска
-   (`cloud-api.yandex.net/v1/disk/public/resources`).
-2. **Обходит вложенные папки** — каждая найденная папка просматривается рекурсивно,
-   и изображения из неё тоже попадают в скачивание.
-3. Оставляются **только изображения** (`media_type: image`, либо `mime_type: image/*`,
-   либо расширение: jpg, jpeg, png, gif, webp, heic, raw и др.). Остальное — документы,
-   архивы, видео — пропускается и попадает в лог уровня `DEBUG`.
-4. Для каждого изображения берёт прямую ссылку на скачивание и сохраняет файл,
-   повторяя структуру папок внутри `download_dir`.
-
-Это работает без авторизации для публичных ссылок. Никаких дополнительных настроек не нужно —
-режим включается сам, если кнопка не найдена. Действия пишутся в лог с прогрессом
-`[i/N] Скачивание: ...`. Если изображений вовсе нет, скрипт сообщает об этом и ничего не качает.
-
-## Приватные ссылки (авторизация)1. Запустите `uv run main.py --login`.
-2. В открывшемся окне войдите в аккаунт Яндекс.
-3. Вернитесь в терминал и нажмите Enter — сессия сохранится в `auth/yandex_state.json`.
-4. Дальше запускайте скачивание как обычно, сессия подхватится автоматически.
-
-Если сессия истекла, скрипт сообщит об этом и попросит повторить `--login`.
-
-## Что появляется после запуска
-
-- `downloads/` — скачанные (и распакованные) файлы. **Папка очищается при каждом запуске.**
-- `downloads/debug_screenshot.png` — отладочный скриншот открытой страницы.
-- `logs/yadisk_downloader.log` — лог работы.
-- В stdout печатаются пути скачанных файлов.
-
-## Возможные проблемы
-
-| Симптом | Решение |
-|---|---|
-| `ModuleNotFoundError: No module named 'loguru'` | Запускайте через `uv run` или `.venv/bin/python`, а не системным `python3` |
-| `Executable doesn't exist ... chrome-headless-shell` | `uv run playwright install chromium` |
-| Ошибка запуска браузера из-за системных библиотек | `sudo uv run playwright install-deps chromium` |
-| `Формат .jpg не поддерживается для автоматической распаковки` | Это предупреждение, а не ошибка: скачался не архив, распаковка не нужна |
-| Не найдена кнопка «Скачать всё» | Скрипт сам скачает файлы поштучно через API. Если и это не сработало — включите `level: DEBUG` и проверьте, что ссылка публичная |
-| `unar не найден` | Установите `unar` (см. «Установка») или распакуйте архив вручную |
 
 ## Структура проекта
 
 ```
-main.py              # точка входа, CLI
-config.yaml          # настройки
-src/config.py        # загрузка конфигурации
-src/auth.py          # интерактивная авторизация и сохранение сессии
-src/downloader.py    # логика скачивания через Playwright + резервный режим по API
-src/extractor.py     # распаковка архивов
-src/logger.py        # настройка loguru
+main.py                # точка входа, CLI
+config.yaml            # настройки
+src/
+├── service_manager.py # выбор загрузчика по URL
+├── config.py           # загрузка конфигурации
+├── auth.py             # интерактивная авторизация
+├── extractor.py        # распаковка архивов
+├── logger.py           # настройка loguru
+└── services/
+    ├── base.py         # базовый класс
+    ├── yadisk.py       # Яндекс.Диск
+    ├── gdrive.py       # Google Drive
+    └── mailru.py       # Cloud.mail.ru
 ```
