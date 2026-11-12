@@ -2,7 +2,7 @@
 Загрузчик для Google Drive
 """
 import re
-import json
+import os
 import time
 import shutil
 from pathlib import Path
@@ -30,6 +30,64 @@ class GoogleDriveService(BaseDownloader):
         
         logger.info(f"Google Drive folder ID: {folder_id}")
         
+        # Try gdown first (works well for public folders/files)
+        try:
+            import gdown
+            logger.info("Пробуем скачать через gdown")
+            # gdown can download folders
+            url = self.config.yadisk.url
+            output = self.download_dir
+            try:
+                gdown.download_folder(url=url, output=str(output), quiet=False, use_cookies=False)
+            except Exception as e:
+                logger.warning(f"gdown.download_folder не удался: {e}, пробуем gdown.download")
+                try:
+                    gdown.download(url=url, output=str(output / "downloaded"), quiet=False)
+                except Exception as e2:
+                    logger.warning(f"gdown.download не удался: {e2}")
+        except Exception as e:
+            logger.warning(f"gdown недоступен: {e}")
+        
+        # Find downloaded files
+        files = []
+        for item in self.download_dir.iterdir():
+            if item.is_file() and item.name not in ('debug_screenshot_gdrive.png',):
+                files.append(item)
+            elif item.is_dir():
+                for sub in item.rglob('*'):
+                    if sub.is_file() and sub.name not in ('debug_screenshot_gdrive.png',):
+                        files.append(sub)
+        
+        if files:
+            # Move files to root of download_dir if in subdirs
+            result = []
+            for f in files:
+                if f.parent != self.download_dir:
+                    target = self.download_dir / f.name
+                    # avoid collision
+                    if target.exists() and target != f:
+                        base, ext = target.stem, target.suffix
+                        i = 1
+                        while (self.download_dir / f"{base}_{i}{ext}").exists():
+                            i += 1
+                        target = self.download_dir / f"{base}_{i}{ext}"
+                    try:
+                        shutil.move(str(f), str(target))
+                    except Exception:
+                        shutil.copy2(str(f), str(target))
+                    result.append(target)
+                else:
+                    result.append(f)
+            # cleanup empty dirs
+            for item in self.download_dir.iterdir():
+                if item.is_dir():
+                    try:
+                        shutil.rmtree(item)
+                    except Exception:
+                        pass
+            return result
+        
+        # Fallback to playwright if gdown didn't work
         with sync_playwright() as p:
             browser_type = getattr(p, self.config.browser.type)
             browser = browser_type.launch(
