@@ -4,6 +4,7 @@
 import json
 import time
 import shutil
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -30,12 +31,71 @@ class YaDiskService(BaseDownloader):
     
     def can_handle(self, url: str) -> bool:
         url_lower = url.lower()
-        return "disk.yandex.ru" in url_lower or "yadi.sk" in url_lower or "cloud-api.yandex.net" in url_lower
+        return (
+            "disk.yandex.ru" in url_lower
+            or "disk.360.yandex.ru" in url_lower
+            or "yadi.sk" in url_lower
+            or "cloud-api.yandex.net" in url_lower
+        )
     
     def download(self) -> list[Path]:
-        downloaded_files = []
         self._prepare_download_dir()
-        
+
+        # Публичные ссылки Яндекс.Диска надёжнее скачивать через официальный
+        # API: он не требует авторизации и не упирается в антибот-редирект
+        # браузера на passport.yandex.ru. Браузер оставляем как фолбэк для
+        # приватных ссылок / нестандартных случаев.
+        try:
+            return self._download_via_public_api()
+        except Exception as e:
+            logger.warning(
+                f"Не удалось скачать по публичной ссылке через API Яндекс.Диска: {e}. "
+                "Пробуем через браузер."
+            )
+
+        return self._download_with_browser()
+
+    def _download_via_public_api(self) -> list[Path]:
+        logger.info("Получение списка файлов через публичный API Яндекс.Диска...")
+        items = self._list_public_items_api()
+        logger.info(f"Найдено файлов по публичной ссылке: {len(items)}")
+
+        downloaded: list[Path] = []
+        for index, item in enumerate(items, start=1):
+            name = item.get("name", f"file_{index}")
+            try:
+                dest_path = self._resolve_dest_path(item)
+                logger.info(f"[{index}/{len(items)}] Скачивание: {dest_path}")
+                href = self._fetch_download_href_api(item.get("path", "/"))
+                if not href:
+                    logger.error(f"Не удалось получить ссылку на файл: {name}")
+                    continue
+                self._stream_to_file(href, dest_path)
+                size_mb = dest_path.stat().st_size / 1024 / 1024
+                logger.info(f"Файл скачан: {dest_path} ({size_mb:.2f} MB)")
+
+                if self.config.extract.enabled and dest_path.suffix.lower() in {
+                    '.zip', '.rar', '.7z', '.tar', '.gz', '.tgz',
+                    '.bz2', '.tbz2', '.xz', '.txz', '.cbr', '.cbz',
+                }:
+                    extracted_files = self._extract_archive(dest_path)
+                    if extracted_files:
+                        downloaded.extend(extracted_files)
+                        continue
+
+                downloaded.append(dest_path)
+            except Exception as e:
+                logger.error(f"Ошибка при скачивании файла {name}: {e}")
+
+        logger.info(
+            f"Скачивание через API завершено. Успешно: {len(downloaded)} из {len(items)}"
+        )
+        if items and not downloaded:
+            raise Exception("не удалось скачать ни одного файла по публичной ссылке")
+        return downloaded
+
+    def _download_with_browser(self) -> list[Path]:
+        downloaded_files = []
         with sync_playwright() as p:
             browser_type = getattr(p, self.config.browser.type)
             browser = browser_type.launch(
@@ -127,14 +187,74 @@ class YaDiskService(BaseDownloader):
         return downloaded_files
     
     def _prepare_download_dir(self):
-        if self.download_dir.exists():
-            for item in self.download_dir.iterdir():
-                if item.is_dir():
-                    shutil.rmtree(item, ignore_errors=True)
-                else:
-                    item.unlink(missing_ok=True)
+        # Не очищаем папку: в неё могут быть скачаны вложения из письма,
+        # а также файлы из других облачных ссылок.
         self.download_dir.mkdir(parents=True, exist_ok=True)
+        debug_screenshot = self.download_dir / "debug_screenshot.png"
+        debug_screenshot.unlink(missing_ok=True)
     
+    def _list_public_items_api(self, path: str = "/") -> list[dict]:
+        """Рекурсивно получает список файлов по публичной ссылке через API."""
+        files: list[dict] = []
+        offset = 0
+        limit = 200
+
+        while True:
+            params = {
+                "public_key": self.config.yadisk.url,
+                "path": path,
+                "limit": limit,
+                "offset": offset,
+            }
+            url = f"{PUBLIC_RESOURCES_API}?{urllib.parse.urlencode(params)}"
+            data = self._api_get_json_http(url)
+
+            embedded = data.get("_embedded")
+            if not embedded:
+                if data.get("type") == "file":
+                    files.append(data)
+                break
+
+            for item in embedded.get("items", []):
+                if item.get("type") == "dir":
+                    files.extend(self._list_public_items_api(item.get("path", "/")))
+                elif item.get("type") == "file":
+                    files.append(item)
+
+            total = embedded.get("total", 0)
+            offset += limit
+            if offset >= total:
+                break
+
+        return files
+
+    def _fetch_download_href_api(self, path: str) -> str | None:
+        params = {
+            "public_key": self.config.yadisk.url,
+            "path": path,
+        }
+        url = f"{PUBLIC_DOWNLOAD_API}?{urllib.parse.urlencode(params)}"
+        data = self._api_get_json_http(url)
+        return data.get("href")
+
+    def _api_get_json_http(self, url: str) -> dict:
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+                )
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.config.yadisk.timeout) as response:
+                payload = response.read()
+        except urllib.error.HTTPError as e:
+            body = e.read()[:300].decode("utf-8", errors="replace")
+            raise Exception(f"API Яндекс.Диска вернул {e.code}: {body}") from e
+        return json.loads(payload.decode("utf-8"))
+
     def _find_download_button(self, page):
         selectors = [
             'div.Orb-Button-Label:has-text("Скачать всё")',
